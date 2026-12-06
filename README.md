@@ -110,6 +110,16 @@ pwsh scripts/serve.ps1 stop
 `server/omni_tts_omni.py` 自己管 `llama-omni-tts.exe --server` 这个常驻子进程（stdin 一行 TSV 进、
 stdout 一行 `OK<TAB>ms<TAB>samples` 出），所以只需要起 Python。
 
+**显存回收**（默认开，2 s 一轮探测）：
+
+- **空闲卸载**：按"最后一次活动"计时（不是固定倒计时），默认 300 s 没请求就把 talker 进程停掉、
+  显存还回去；下一次请求自动冷启动，代价约 3–4 s。`OMNI_TTS_IDLE_SEC` 改秒数，`0` 关闭。
+- **换模型立刻卸载**：轮询 thinker（默认 `127.0.0.1:8093`）的 `/v1/models`，只看 `status.value == "loaded"`
+  的那条——一旦加载的不是 `qwen3-omni-30b-instruct`（按 `--model` 路径或模型 id 认），连续两次确认后
+  立刻停 talker 给新模型让显存。`OMNI_EVICT_ON_SWITCH=0` 关闭，`OMNI_THINKER_URL` / `OMNI_THINKER_MODEL` 改探测目标。
+- thinker 侧连续 10 分钟没有任何模型加载（router 自己卸了），也把 talker 撤掉。
+- 整轮对话期间（`/voice-chat` 从接收到 `[DONE]`）标忙，两个卸载都不会插进来。
+
 ## 接口
 
 `POST /voice-chat`，一次请求，服务端内部完成"听 + 想 + 说"：

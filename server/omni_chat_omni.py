@@ -309,6 +309,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         t0 = time.time()
         sent_audio = 0
         cancel = threading.Event()
+        T.BACKEND.touch()          # 这一轮算"有活动"，空闲计时从头算
+        T.BACKEND.busy += 1        # 整轮期间不允许空闲/换模型把 talker 卸掉
         try:
             for ev, data in run_chat(text, audio, voice, mf, cancel=cancel):
                 if ev == "t":
@@ -337,6 +339,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.wfile.flush()
             except Exception:
                 pass
+        finally:
+            T.BACKEND.busy -= 1
+            T.BACKEND.touch()      # 收尾也算活动，避免刚说完就计时到期
 
 
 class Server(http.server.ThreadingHTTPServer):
@@ -356,6 +361,7 @@ def main():
     log("omni-chat-omni 启动 http://%s:%d  thinker=%s(%s)" % (
         a.host, a.port, CFG["thinker"], CFG["model"]))
     T.BACKEND.start()
+    T.start_watchdog()
     if not a.no_warmup:
         try:
             t0 = time.time()

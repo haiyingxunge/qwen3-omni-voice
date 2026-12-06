@@ -38,6 +38,10 @@
 
 全部是 GGUF，运行时只读文件，不需要原始 15 个 safetensors 分片。
 
+**拆分好的 Talker 与 Voice 已经传到 Hugging Face：**
+[`hai15665/qwen3-omni-talker-voice-gguf`](https://huggingface.co/hai15665/qwen3-omni-talker-voice-gguf)
+（Apache-2.0 派生权重，含中文模型卡与 SHA256）。thinker 请自行准备，下面表里只有它的文件名。
+
 | 文件 | 大小 | 说明 |
 |---|---|---|
 | `qwen3-omni-30b-instruct.gguf` | 8.45 GB | thinker，Q4 左右；`--model` 用 `qwen3-omni-30b-instruct` |

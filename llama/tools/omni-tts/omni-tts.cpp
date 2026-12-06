@@ -742,8 +742,11 @@ struct engine {
         mtmd_gen_state_free(gstate);
 
         bool trimmed = false;
-        if (sil_stop && strcmp(stop_reason, "silence") == 0) {
-            trimmed = trim_trailing_silence(pcm, sil_rms, 0.25f);
+        if (sil_stop) {
+            // 两种收尾都要看：窗口边界判到静音的、以及帧预算用完但尾巴早就是静音的
+            if (strcmp(stop_reason, "silence") == 0 || tail_is_silent(pcm, sil_sec, sil_rms)) {
+                trimmed = trim_trailing_silence(pcm, sil_rms, 0.25f);
+            }
         }
         fprintf(stderr, "synth: %d frames (%s), %.2f s%s\n", frame, stop_reason,
                 pcm.size() / (double) SAMPLE_RATE,

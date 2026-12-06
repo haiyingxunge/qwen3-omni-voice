@@ -75,6 +75,7 @@ static void write_wav16(const char * path, const std::vector<float> & pcm, int32
 struct embd_table {
     FILE * f = nullptr;
     ggml_type type = GGML_TYPE_F32;
+    ggml_type sim_type = GGML_TYPE_COUNT;   // 非 COUNT：把读出的行再量化到该类型（实验用，模拟"表用这个精度存的"）
     int64_t n_embd = 0;
     int64_t n_vocab = 0;
     size_t row_bytes = 0;
@@ -133,6 +134,17 @@ struct embd_table {
             return false;
         }
         tr->to_float(buf.data(), out.data(), n_embd);
+
+        // 模拟"词嵌入表以 sim_type 精度存储"：量化一轮再反量化回来
+        if (sim_type != GGML_TYPE_COUNT && sim_type != type) {
+            const ggml_type_traits * tr2 = ggml_get_type_traits(sim_type);
+            if (!tr2 || !tr2->to_float) {
+                return false;
+            }
+            std::vector<char> q(ggml_row_size(sim_type, n_embd));
+            ggml_quantize_chunk(sim_type, out.data(), q.data(), 0, 1, n_embd, nullptr);
+            tr2->to_float(q.data(), out.data(), n_embd);
+        }
         return true;
     }
 };
@@ -274,6 +286,18 @@ static bool arg_flag(const std::vector<std::string> & a, const char * name) {
     return false;
 }
 
+static ggml_type type_from_name(const std::string & n) {
+    if (n == "Q2_K") return GGML_TYPE_Q2_K;
+    if (n == "Q3_K") return GGML_TYPE_Q3_K;
+    if (n == "Q4_0") return GGML_TYPE_Q4_0;
+    if (n == "Q4_K") return GGML_TYPE_Q4_K;
+    if (n == "Q5_K") return GGML_TYPE_Q5_K;
+    if (n == "Q6_K") return GGML_TYPE_Q6_K;
+    if (n == "Q8_0") return GGML_TYPE_Q8_0;
+    if (n == "F16")  return GGML_TYPE_F16;
+    return GGML_TYPE_COUNT;
+}
+
 // ------------------------------------------------------------------ engine
 // Everything heavy (models, vocab, projection tables) is loaded once; synth() can be
 // called any number of times and resets the talker KV cache / gen state in between.
@@ -295,6 +319,7 @@ struct engine {
     int n_threads = 16;
     uint32_t seed = 1234;
     int32_t top_k = 1;   // greedy MTP keeps the frame count stable; 0 = model sampling
+    ggml_type embd_sim = GGML_TYPE_COUNT;   // 实验：把 thinker 词嵌入再量化到该精度
 
     bool init(const std::string & thinker_path, const std::string & talker_path,
               const std::string & mmproj_path, int ngl, int n_threads_) {
@@ -348,6 +373,10 @@ struct engine {
 
         if (!etbl.open(thinker_path.c_str())) {
             return false;
+        }
+        etbl.sim_type = embd_sim;
+        if (embd_sim != GGML_TYPE_COUNT) {
+            fprintf(stderr, "embd sim quant: %s (from %s)\n", ggml_type_name(embd_sim), ggml_type_name(etbl.type));
         }
         if (etbl.n_embd != proj.n_in) {
             fprintf(stderr, "thinker n_embd %lld != text_projection input %lld\n",
@@ -703,6 +732,9 @@ int main(int argc, char ** argv) {
     const int   max_frames   = atoi(arg_value(args, "--max-frames", "600").c_str());
     const int   ngl          = atoi(arg_value(args, "--ngl", "99").c_str());
     const int   n_threads    = atoi(arg_value(args, "--threads", "16").c_str());
+    const int   top_k        = atoi(arg_value(args, "--top-k", "1").c_str());
+    const int   seed_v       = atoi(arg_value(args, "--seed", "1234").c_str());
+    const std::string embd_q = arg_value(args, "--embd-quant", "native");
     const bool  server       = arg_flag(args, "--server");
 
     if (thinker_path.empty() || talker_path.empty() || mmproj_path.empty()) {
@@ -710,7 +742,8 @@ int main(int argc, char ** argv) {
                 "usage: %s --thinker thinker.gguf --talker omni_talker_q8.gguf --mmproj omni_voice_q8.gguf\n"
                 "          (-p \"sentence\" -o out.wav) | --server\n"
                 "          [--prompt \"instruction\"] [--speaker ethan|chelsie|aiden]\n"
-                "          [--max-frames 600] [--ngl 99] [--threads 16]\n", argv[0]);
+                "          [--max-frames 600] [--ngl 99] [--threads 16] [--top-k 1] [--seed 1234]\n"
+                "          [--embd-quant native|Q2_K|Q4_K|Q5_K|Q8_0|F16]\n", argv[0]);
         return 1;
     }
 
@@ -722,6 +755,15 @@ int main(int argc, char ** argv) {
     llama_backend_init();
 
     engine eng;
+    eng.top_k = top_k;
+    eng.seed  = (uint32_t) seed_v;
+    if (embd_q != "native") {
+        eng.embd_sim = type_from_name(embd_q);
+        if (eng.embd_sim == GGML_TYPE_COUNT) {
+            fprintf(stderr, "unknown --embd-quant: %s\n", embd_q.c_str());
+            return 1;
+        }
+    }
     if (!eng.init(thinker_path, talker_path, mmproj_path, ngl, n_threads)) {
         eng.shutdown();
         llama_backend_free();

@@ -1,0 +1,32 @@
+# 权重与构建产物
+*.gguf
+*.bin
+*.safetensors
+build/
+build-*/
+bin/
+bin-*/
+obj/
+*.exe
+*.dll
+*.lib
+*.pdb
+*.exp
+
+# 音频样张
+*.wav
+*.mp3
+*.pcm
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 编辑器 / 系统
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

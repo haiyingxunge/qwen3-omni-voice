@@ -805,6 +805,7 @@ int main(int argc, char ** argv) {
     const std::string embd_q = arg_value(args, "--embd-quant", "native");
     const int   sil_stop_v   = atoi(arg_value(args, "--silence-stop", "1").c_str());
     const float sil_rms_v    = (float) atof(arg_value(args, "--silence-rms", "0.005").c_str());
+    const float sil_sec_v    = (float) atof(arg_value(args, "--silence-sec", "2.0").c_str());
     const bool  server       = arg_flag(args, "--server");
 
     if (thinker_path.empty() || talker_path.empty() || mmproj_path.empty()) {
@@ -814,7 +815,7 @@ int main(int argc, char ** argv) {
                 "          [--prompt \"instruction\"] [--speaker ethan|chelsie|aiden]\n"
                 "          [--max-frames 600] [--ngl 99] [--threads 16] [--top-k 1] [--seed 1234]\n"
                 "          [--embd-quant native|Q2_K|Q4_K|Q5_K|Q8_0|F16]\n"
-                "          [--silence-stop 1] [--silence-rms 0.005]   (末尾静音提前收尾；0 关闭)\n", argv[0]);
+                "          [--silence-stop 1] [--silence-rms 0.005] [--silence-sec 2.0]   (末尾静音提前收尾；0 关闭)\n", argv[0]);
         return 1;
     }
 
@@ -830,6 +831,7 @@ int main(int argc, char ** argv) {
     eng.seed  = (uint32_t) seed_v;
     eng.sil_stop = sil_stop_v != 0;
     eng.sil_rms  = sil_rms_v > 0.0f ? sil_rms_v : 0.005f;
+    eng.sil_sec  = sil_sec_v > 0.5f ? sil_sec_v : 2.0f;
     if (embd_q != "native") {
         eng.embd_sim = type_from_name(embd_q);
         if (eng.embd_sim == GGML_TYPE_COUNT) {

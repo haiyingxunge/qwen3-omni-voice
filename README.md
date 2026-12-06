@@ -89,7 +89,8 @@ llama-omni-tts.exe `
 ```
 
 （可选开关：`--top-k 1` 贪心 / `0` 放开采样，`--seed 1234` 固定随机性，
-`--embd-quant Q4_K` 把 thinker 的词嵌入在内存里重编码——只用于对照实验，看 [`docs/tts-benchmark.md`](docs/tts-benchmark.md)。）
+`--embd-quant Q4_K` 把 thinker 的词嵌入在内存里重编码——只用于对照实验，
+`--silence-stop 0` 关掉"窗口末尾静音就收尾"的兜底。细节看 [`docs/tts-benchmark.md`](docs/tts-benchmark.md)。）
 
 **常驻 + HTTP**（两个 Python 服务，零依赖，只要标准库）：
 
@@ -170,9 +171,9 @@ RTX 5060 Ti 16 GB + Ryzen 9 5900X，`-ngl 99`：
 
 ## 已知限制
 
-- **短句可能不出 codec EOS**：5 字以内的句子容易跑满帧预算，产出很长的静音尾巴
-  （默认 900 帧 = 72 s，实际只有前 1–2 s 有声）。贪心 3/6 中招，采样更差。详见
-  [`docs/tts-benchmark.md`](docs/tts-benchmark.md)。
+- **短句可能不出 codec EOS**：5 字以内的句子容易跑满帧预算。驱动默认开了兜底——每个 72 帧窗口
+  VOCode 后检查末尾 2 s 的 RMS，低于 0.005 就收尾并裁掉静音尾巴（`--silence-stop 0` 可关）。
+  开兜底后 6 短句 × 5 配置 30 条全部正常；正常采到 EOS 的句子波形逐字节不变。
 - 结果是**确定性**的：同配置同输入逐字节一致，重跑不会变。要绕开坏样本只能改文本、`--seed` 或采样方式。
 - 一次算完一整段，超长文本按 72 帧窗口拼接，句间边界没做严格对齐。
 - 只接了 thinker 的文本路径（词嵌入 + text_projection），没接视觉/音频进 talker。

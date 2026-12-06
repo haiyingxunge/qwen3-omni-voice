@@ -50,6 +50,54 @@ static const int32_t CODEC_VOCAB   = 2048;   // codec codes 0..2047
 static const int32_t N_CODEBOOKS   = 16;
 static const int32_t WINDOW_FRAMES  = 72;
 
+static const int32_t SAMPLE_RATE = 24000;
+
+// 末尾 sec 秒的 RMS 低于 thresh，就认为这句话已经念完了。
+// 用途：短句有时采不到 codec EOS，会一直生成"静音码"把帧预算跑满（900 帧 = 72 s）。
+static bool tail_is_silent(const std::vector<float> & pcm, float sec, float thresh) {
+    const size_t n = (size_t) (sec * SAMPLE_RATE);
+    if (pcm.size() < n) {
+        return false;
+    }
+    const float * p = pcm.data() + (pcm.size() - n);
+    double acc = 0.0;
+    for (size_t i = 0; i < n; i++) {
+        acc += (double) p[i] * (double) p[i];
+    }
+    return std::sqrt(acc / (double) n) < (double) thresh;
+}
+
+// 砍掉尾部纯静音，只留 keep_sec 秒。按 10 ms 一块扫，不引入额外依赖。
+static bool trim_trailing_silence(std::vector<float> & pcm, float thresh, float keep_sec) {
+    const size_t block = SAMPLE_RATE / 100;   // 10 ms
+    if (pcm.size() < block * 2) {
+        return false;
+    }
+    size_t nblk = pcm.size() / block;
+    size_t last = nblk;
+    while (last > 0) {
+        const float * p = pcm.data() + (last - 1) * block;
+        double acc = 0.0;
+        for (size_t i = 0; i < block; i++) {
+            acc += (double) p[i] * (double) p[i];
+        }
+        if (std::sqrt(acc / (double) block) >= (double) thresh) {
+            break;
+        }
+        last--;
+    }
+    if (last == nblk) {
+        return false;   // 结尾本来就有声，别动
+    }
+    size_t end = last + (size_t) (keep_sec * 100.0f);
+    end *= block;
+    if (end < pcm.size()) {
+        pcm.resize(end);
+        return true;
+    }
+    return false;
+}
+
 static void write_wav16(const char * path, const std::vector<float> & pcm, int32_t rate) {
     FILE * f = fopen(path, "wb");
     if (!f) {
@@ -320,6 +368,9 @@ struct engine {
     uint32_t seed = 1234;
     int32_t top_k = 1;   // greedy MTP keeps the frame count stable; 0 = model sampling
     ggml_type embd_sim = GGML_TYPE_COUNT;   // 实验：把 thinker 词嵌入再量化到该精度
+    bool  sil_stop = true;      // 窗口 flush 后末尾静音就提前收尾
+    float sil_rms  = 0.005f;    // 静音判定阈值（RMS）
+    float sil_sec  = 2.0f;      // 连续静音多久算念完
 
     bool init(const std::string & thinker_path, const std::string & talker_path,
               const std::string & mmproj_path, int ngl, int n_threads_) {
@@ -603,6 +654,7 @@ struct engine {
         int32_t cb0 = sample_cb0();
         int frame = 0;
         bool stopped = false;
+        const char * stop_reason = "max_frames";
         std::vector<float> next_in((size_t) n_embd);
 
         auto flush_codes = [&](std::vector<int32_t> & c) -> bool {
@@ -622,6 +674,7 @@ struct engine {
         while (!stopped && frame < max_frames) {
             if (cb0 == CODEC_EOS) {
                 stopped = true;
+                stop_reason = "codec_eos";
                 break;
             }
             mtmd_gen_inp ginp = mtmd_gen_inp_default(mctx.get());
@@ -672,6 +725,12 @@ struct engine {
                     mtmd_gen_state_free(gstate);
                     return false;
                 }
+                // 短句兜底：这段窗口已经 VOCode 出来了，末尾 silent 就说明念完了
+                if (sil_stop && tail_is_silent(pcm, sil_sec, sil_rms)) {
+                    stopped = true;
+                    stop_reason = "silence";
+                    break;
+                }
             }
         }
 
@@ -681,8 +740,14 @@ struct engine {
             return false;
         }
         mtmd_gen_state_free(gstate);
-        fprintf(stderr, "synth: %d frames (%s), %zu samples\n", frame,
-                stopped ? "codec_eos" : "max_frames", pcm.size());
+
+        bool trimmed = false;
+        if (sil_stop && strcmp(stop_reason, "silence") == 0) {
+            trimmed = trim_trailing_silence(pcm, sil_rms, 0.25f);
+        }
+        fprintf(stderr, "synth: %d frames (%s), %.2f s%s\n", frame, stop_reason,
+                pcm.size() / (double) SAMPLE_RATE,
+                trimmed ? ", trailing silence trimmed" : "");
         return true;
     }
 };
@@ -735,6 +800,8 @@ int main(int argc, char ** argv) {
     const int   top_k        = atoi(arg_value(args, "--top-k", "1").c_str());
     const int   seed_v       = atoi(arg_value(args, "--seed", "1234").c_str());
     const std::string embd_q = arg_value(args, "--embd-quant", "native");
+    const int   sil_stop_v   = atoi(arg_value(args, "--silence-stop", "1").c_str());
+    const float sil_rms_v    = (float) atof(arg_value(args, "--silence-rms", "0.005").c_str());
     const bool  server       = arg_flag(args, "--server");
 
     if (thinker_path.empty() || talker_path.empty() || mmproj_path.empty()) {
@@ -743,7 +810,8 @@ int main(int argc, char ** argv) {
                 "          (-p \"sentence\" -o out.wav) | --server\n"
                 "          [--prompt \"instruction\"] [--speaker ethan|chelsie|aiden]\n"
                 "          [--max-frames 600] [--ngl 99] [--threads 16] [--top-k 1] [--seed 1234]\n"
-                "          [--embd-quant native|Q2_K|Q4_K|Q5_K|Q8_0|F16]\n", argv[0]);
+                "          [--embd-quant native|Q2_K|Q4_K|Q5_K|Q8_0|F16]\n"
+                "          [--silence-stop 1] [--silence-rms 0.005]   (末尾静音提前收尾；0 关闭)\n", argv[0]);
         return 1;
     }
 
@@ -757,6 +825,8 @@ int main(int argc, char ** argv) {
     engine eng;
     eng.top_k = top_k;
     eng.seed  = (uint32_t) seed_v;
+    eng.sil_stop = sil_stop_v != 0;
+    eng.sil_rms  = sil_rms_v > 0.0f ? sil_rms_v : 0.005f;
     if (embd_q != "native") {
         eng.embd_sim = type_from_name(embd_q);
         if (eng.embd_sim == GGML_TYPE_COUNT) {
